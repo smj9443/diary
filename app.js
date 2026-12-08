@@ -105,6 +105,9 @@
   const reportDateLabelEl = document.getElementById('reportDateLabel');
   const reportCountEl = document.getElementById('reportCount');
   const reportNarrativeEl = document.getElementById('reportNarrative');
+  const reportMoodPillEl = document.getElementById('reportMoodPill');
+  const reportTopicPillEl = document.getElementById('reportTopicPill');
+  const reportDiaryEl = document.getElementById('reportDiary');
   const reportTimelineEl = document.getElementById('reportTimeline');
   const reportCatsEl = document.getElementById('reportCats');
   const copyReportBtn = document.getElementById('copyReportBtn');
@@ -447,17 +450,10 @@
     });
   }
 
-  function buildNarrative(dateKey, dayEntries) {
-    const label = formatDateKeyLabel(dateKey);
-    if (dayEntries.length === 0) {
-      return { text: '아직 이 날의 기록이 없어요. 한 줄을 남기면 하루 정리가 만들어져요.', plain: '' };
-    }
-
-    const count = dayEntries.length;
+  function analyzeDay(dayEntries) {
     const catCounts = countByCategory(dayEntries).sort(function (a, b) { return b.count - a.count; });
-    const topCats = catCounts.slice(0, 2).map(function (c) { return getCategoryById(c.id).label; });
+    const topCats = catCounts.slice(0, 3).map(function (c) { return getCategoryById(c.id); });
 
-    // mood summary
     const moodCounts = {};
     dayEntries.forEach(function (e) {
       const m = e.mood || 'neutral';
@@ -469,33 +465,154 @@
       if (id === 'neutral') return;
       if (moodCounts[id] > moodMax) { moodMax = moodCounts[id]; moodId = id; }
     });
-    if (moodMax === 0) moodId = 'neutral';
+    if (moodMax === 0) {
+      // if only neutral exists, keep neutral
+      moodId = 'neutral';
+    }
     const mood = getMoodById(moodId);
+
+    // topic tags from simple keyword extraction
+    const stop = {
+      '오늘':1,'오늘은':1,'나는':1,'내가':1,'그리고':1,'그냥':1,'좀':1,'정말':1,'진짜':1,'너무':1,'약간':1,'조금':1,
+      '했다':1,'했는데':1,'해서':1,'했음':1,'하는':1,'했다가':1,'있다':1,'있었다':1,'없다':1,'같다':1,'같았다':1,
+      '하는데':1,'하고':1,'해서인지':1,'했다.':1,'것':1,'거':1,'게':1,'더':1,'또':1,'잘':1,'못':1,'수':1,'한':1,
+      '오전':1,'오후':1,'저녁':1,'아침':1,'점심':1,'밤':1
+    };
+    const freq = {};
+    dayEntries.forEach(function (e) {
+      const tokens = (e.text || '')
+        .replace(/[^\uAC00-\uD7A3a-zA-Z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .map(function (t) { return t.trim(); })
+        .filter(function (t) { return t.length >= 2 && !stop[t]; });
+      tokens.forEach(function (t) {
+        freq[t] = (freq[t] || 0) + 1;
+      });
+    });
+    const topics = Object.keys(freq)
+      .sort(function (a, b) { return freq[b] - freq[a] || b.length - a.length; })
+      .slice(0, 3);
+
+    return { topCats: topCats, mood: mood, topics: topics, catCounts: catCounts };
+  }
+
+  function buildNarrative(dateKey, dayEntries) {
+    const label = formatDateKeyLabel(dateKey);
+    if (dayEntries.length === 0) {
+      return { text: '아직 이 날의 기록이 없어요. 한 줄을 남기면 하루 정리가 만들어져요.', plain: '' };
+    }
+
+    const count = dayEntries.length;
+    const analysis = analyzeDay(dayEntries);
+    const topCats = analysis.topCats;
+    const mood = analysis.mood;
+    const topics = analysis.topics;
 
     const opening = label + '에는 총 ' + count + '개의 순간을 기록했어요.';
 
     let catLine = '';
     if (topCats.length === 1) {
-      catLine = '하루의 중심은 ' + topCats[0] + ' 쪽에 있었어요.';
+      catLine = '하루의 중심은 ' + topCats[0].label + ' 쪽에 있었어요.';
     } else if (topCats.length > 1) {
-      catLine = '주로 ' + topCats[0] + '과(와) ' + topCats[1] + ' 이야기가 많았어요.';
+      catLine = '주로 ' + topCats[0].label + '과(와) ' + topCats[1].label + ' 이야기가 많았어요.';
+    }
+
+    let topicLine = '';
+    if (topics.length > 0) {
+      topicLine = '이야기 키워드는 ' + topics.map(function (t) { return "'" + t + "'"; }).join(', ') + ' 쪽이 눈에 띄어요.';
     }
 
     let moodLine = '';
     if (mood.id === 'good') moodLine = '전반적으로 기분 좋은 흐름이 느껴지는 하루였어요.';
     else if (mood.id === 'tired') moodLine = '조금 피곤하거나 지친 기색이 남아 있는 하루였어요.';
     else if (mood.id === 'bad') moodLine = '마음이 무거운 순간들이 있었던 하루였어요.';
-    else moodLine = '담담하게 흘러간 하루로 정리돼요.';
+    else moodLine = '전반적으로 담담하게 흘러간 하루로 정리돼요.';
 
-    let highlight = '';
-    if (dayEntries.length === 1) {
-      highlight = '오늘의 한 줄: "' + dayEntries[0].text + '"';
-    } else {
-      highlight = '마지막 기록: "' + dayEntries[dayEntries.length - 1].text + '"';
+    const text = [opening, catLine, topicLine, moodLine].filter(Boolean).join(' ');
+    return { text: text, plain: text, analysis: analysis };
+  }
+
+  function cleanSentence(text) {
+    var t = (text || '').trim();
+    if (!t) return '';
+    // remove trailing punctuation duplicates/spaces
+    t = t.replace(/\s+/g, ' ');
+    return t;
+  }
+
+  function endSentence(text) {
+    var t = cleanSentence(text);
+    if (!t) return '';
+    if (/[\.!?…다요음함됨임]$/.test(t)) return t;
+    return t + '.';
+  }
+
+  function softPhrase(text) {
+    var t = cleanSentence(text);
+    t = t.replace(/[.!?]+$/g, '');
+    return t;
+  }
+
+  function buildDiaryText(dateKey, dayEntries) {
+    if (!dayEntries || dayEntries.length === 0) {
+      return { text: '기록이 모이면 적어주신 한마디를 바탕으로 오늘의 일기를 써드려요.', placeholder: true };
     }
 
-    const text = [opening, catLine, moodLine, highlight].filter(Boolean).join(' ');
-    return { text: text, plain: text };
+    var analysis = analyzeDay(dayEntries);
+    var mood = analysis.mood;
+    var topCats = analysis.topCats;
+    var topics = analysis.topics;
+    var count = dayEntries.length;
+    var first = dayEntries[0];
+    var last = dayEntries[dayEntries.length - 1];
+
+    var opening = '오늘은 하루 동안 ' + count + '개의 순간을 남겼다.';
+    if (mood.id === 'good') opening = '오늘은 전반적으로 기분 좋은 순간들이 이어진 하루였다.';
+    else if (mood.id === 'tired') opening = '오늘은 조금 피곤함이 남았지만, 하루의 순간들을 차분히 남겨본 날이었다.';
+    else if (mood.id === 'bad') opening = '오늘은 마음이 무거운 순간들도 있었지만, 솔직한 기록을 남긴 하루였다.';
+    else opening = '오늘은 담담한 흐름 속에서 ' + count + '개의 순간을 남긴 하루였다.';
+
+    var parts = [];
+    parts.push(opening);
+
+    // Build body from actual notes (preserve user's words)
+    var maxNotes = Math.min(dayEntries.length, 4);
+    var noteSentences = [];
+    for (var i = 0; i < maxNotes; i++) {
+      noteSentences.push(endSentence(dayEntries[i].text));
+    }
+    if (dayEntries.length > maxNotes) {
+      parts.push(noteSentences.join(' ') + ' 그 밖에도 작은 순간들이 더 있었다.');
+    } else {
+      parts.push(noteSentences.join(' '));
+    }
+
+    // Theme / topic line
+    var themeLine = '';
+    if (topCats.length === 1) {
+      themeLine = '하루를 돌아보니 ' + topCats[0].label + '에 관한 이야기가 중심에 있었다.';
+    } else if (topCats.length > 1) {
+      themeLine = '하루를 돌아보니 ' + topCats[0].label + '과(와) ' + topCats[1].label + '에 관한 이야기가 많았다.';
+    }
+    if (topics.length > 0) {
+      var topicText = topics.slice(0, 2).join(', ');
+      if (themeLine) {
+        themeLine = themeLine.replace(/이었다\.$/, '') + ', 특히 ' + topicText + ' 쪽이 기억에 남는다.';
+      } else {
+        themeLine = '특히 ' + topicText + ' 쪽이 기억에 남는 하루였다.';
+      }
+    }
+    if (themeLine) parts.push(themeLine);
+
+    // Closing
+    var closing = '';
+    if (mood.id === 'good') closing = '이런 좋은 흐름을 기억해 두고 싶다.';
+    else if (mood.id === 'tired') closing = '오늘은 무리하지 말고 충분히 쉬어 주면 좋겠다.';
+    else if (mood.id === 'bad') closing = '힘들었던 마음도 이렇게 적어 두니 조금은 정리되는 느낌이다.';
+    else closing = '별일 아닌 듯한 기록이지만, 오늘의 나를 담백하게 보여주는 하루였다.';
+    parts.push(closing);
+
+    return { text: parts.join('\n\n'), placeholder: false, analysis: analysis };
   }
 
   function buildReportPlainText(dateKey, dayEntries) {
@@ -504,9 +621,16 @@
     if (dayEntries.length === 0) {
       return '[' + label + ' 총 정리]\n기록이 없습니다.';
     }
+    const analysis = narrative.analysis || analyzeDay(dayEntries);
+    const diary = buildDiaryText(dateKey, dayEntries);
     const lines = [];
     lines.push('[' + label + ' 총 정리]');
     lines.push(narrative.text);
+    lines.push('감정: ' + (analysis.mood ? (analysis.mood.icon + ' ' + analysis.mood.label) : '담담함'));
+    lines.push('주제: ' + (analysis.topCats && analysis.topCats.length ? analysis.topCats.map(function(c){return c.label;}).join(', ') : '-'));
+    lines.push('');
+    lines.push('오늘의 일기');
+    lines.push(diary.text);
     lines.push('');
     lines.push('오늘의 기록');
     dayEntries.forEach(function (e) {
@@ -544,6 +668,29 @@
 
     const narrative = buildNarrative(reportDateKey, dayEntries);
     reportNarrativeEl.textContent = narrative.text;
+
+    const analysis = (narrative && narrative.analysis) ? narrative.analysis : (dayEntries.length ? analyzeDay(dayEntries) : null);
+    if (reportMoodPillEl) {
+      if (analysis && analysis.mood) {
+        const m = analysis.mood;
+        reportMoodPillEl.textContent = '감정 · ' + (m.id === 'neutral' ? '😌 담담함' : (m.icon + ' ' + m.label));
+      } else {
+        reportMoodPillEl.textContent = '감정 · -';
+      }
+    }
+    if (reportTopicPillEl) {
+      if (analysis && analysis.topCats && analysis.topCats.length) {
+        const names = analysis.topCats.slice(0, 2).map(function (c) { return c.label; });
+        reportTopicPillEl.textContent = '주제 · ' + names.join(', ');
+      } else {
+        reportTopicPillEl.textContent = '주제 · -';
+      }
+    }
+    if (reportDiaryEl) {
+      const diary = buildDiaryText(reportDateKey, dayEntries);
+      reportDiaryEl.textContent = diary.text;
+      reportDiaryEl.classList.toggle('placeholder', !!diary.placeholder);
+    }
 
     // timeline (시간 없이 내용 중심으로)
     if (dayEntries.length === 0) {
